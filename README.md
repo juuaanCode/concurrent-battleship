@@ -6,6 +6,22 @@ Battleship is an assignment from _Fundamentos de Sistemas Operativos_ (OS Fundam
 
 Although the system is based on the famous "Battleship" game, the main purpose of this task was to learn how to manage threads in a UNIX environment, semaphores, shared memory, dynamic memory allocation...
 
+## Build and test on Linux
+
+Use CMake 3.20 or newer, a C17 compiler (GCC or Clang), and Python 3 for
+the regression tests. The simulation requires POSIX threads and unnamed
+POSIX semaphores shared between threads in the same process
+(`sem_init` with `pshared` set to zero). Only Linux has been tested.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure --timeout 30
+```
+
+The executable is `build/battleship`. See [the regression notes](tests/README.md)
+for sample inputs and sanitizer checks.
+
 ## Main Summary
 
 The program creates several ships that react to an input file (some examples are provided on the [inputfiles folder](/inputfiles/)). Each character corresponds to a token which can only be read once and only by one ship.
