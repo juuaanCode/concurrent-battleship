@@ -6,7 +6,7 @@ separately and prints their producer and collector counts.
 
 ```sh
 build=$(mktemp -d)
-cc -std=c17 -Wall -Wextra -Wpedantic -pthread battleship.c -o "$build/battleship"
+cc -std=c17 -Wall -Wextra -Wpedantic -pthread src/battleship.c -o "$build/battleship"
 BATTLESHIP="$build/battleship" python3 tests/test_baseline.py
 for input in inputfiles/*.dat; do
     timeout 120 "$build/battleship" "$input" "$build/report" 64 3 || break
@@ -19,9 +19,9 @@ Observed on Linux at `ad60e61` with 64 buffer slots and three ships:
 
 | Input | Valid | Invalid | Hits | Misses | Healing units | Total units |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| bombardeo.dat | 85 | 15 | 68 | 6 | 19 | 93 |
-| bombardeolargo.dat | 11462108 | 1276374 | 9173756 | 1144035 | 1602095 | 11919886 |
-| bombardeolargo2.dat | 11631243 | 2445477 | 9173755 | 1313171 | 1602095 | 12089021 |
+| barrage.dat | 85 | 15 | 68 | 6 | 19 | 93 |
+| long-barrage.dat | 11462108 | 1276374 | 9173756 | 1144035 | 1602095 | 11919886 |
+| long-barrage-2.dat | 11631243 | 2445477 | 9173755 | 1313171 | 1602095 | 12089021 |
 
 The producer counts `b3` once. Workers consume three healing units from it.
 A malformed pair such as `b4` counts as one invalid token, as does a final

@@ -4,7 +4,7 @@ project(battleship LANGUAGES C)
 set(THREADS_PREFER_PTHREAD_FLAG TRUE)
 find_package(Threads REQUIRED)
 
-add_executable(battleship battleship.c)
+add_executable(battleship src/battleship.c)
 set_target_properties(battleship PROPERTIES
     C_STANDARD 17
     C_STANDARD_REQUIRED YES

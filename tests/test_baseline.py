@@ -27,7 +27,12 @@ class Baseline(unittest.TestCase):
             )
             header, results = report.read_text(encoding="utf-8").split("\n", 1)
 
-        self.assertEqual(numbers(header), (valid, invalid, valid + invalid))
+        self.assertEqual(
+            header,
+            f"Producer: {valid} valid tokens, {invalid} invalid tokens, total: {valid + invalid}",
+        )
+        self.assertIn("SUMMARY", results)
+        self.assertIn(f"Total units consumed: {sum(expected)}", results)
 
         # The ranking repeats some results under different headings.
         ids = []
@@ -35,8 +40,12 @@ class Baseline(unittest.TestCase):
         totals = [0, 0, 0]
         blocks = results.split("\n\n")
         for block in blocks:
-            if not block.startswith("Nave:"):
+            if not block.startswith("Ship:"):
                 continue
+            self.assertEqual(
+                [line.strip().split(":")[0] for line in block.splitlines()],
+                ["Ship", "Hits", "Misses", "Healing units", "Score"],
+            )
             worker, hits, misses, healing, score = numbers(block)
             ids.append(worker)
             if hits or misses or healing:
@@ -50,10 +59,10 @@ class Baseline(unittest.TestCase):
         self.assertEqual(tuple(totals), expected)
         self.assertEqual(numbers(blocks[-1]), (*expected, sum(expected)))
 
-        ranking = [block for block in blocks if block.startswith("Nave ")]
+        ranking = [block for block in blocks if block.startswith(("Winner:", "Runner-up:"))]
         expected_ids = [worker for _, worker in sorted(active)[:2]]
         self.assertEqual([numbers(block)[0] for block in ranking], expected_ids)
-        for label, block in zip(("Nave Ganadora", "Nave Subcampeona"), ranking):
+        for label, block in zip(("Winner", "Runner-up"), ranking):
             self.assertTrue(block.startswith(label + ":"))
         return len(active)
 
