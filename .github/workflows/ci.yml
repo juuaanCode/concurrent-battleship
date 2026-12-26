@@ -16,21 +16,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        compiler: [gcc, clang]
+        include:
+          - compiler: gcc
+          - compiler: clang
+          - compiler: gcc
+            flags: -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
+          - compiler: gcc
+            flags: -fsanitize=thread -fno-omit-frame-pointer -fno-sanitize-recover=all
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
         env:
+          CFLAGS: ${{ matrix.flags }}
           CC: ${{ matrix.compiler }}
       - run: cmake --build build --parallel
       - run: ctest --test-dir build --output-on-failure --timeout 30 --no-tests=error
+        env:
+          ASAN_OPTIONS: detect_leaks=1
 
   ci-gate:
     if: always()
     needs: regression
     runs-on: ubuntu-24.04
     steps:
-      - name: Require both compiler runs to succeed
+      - name: Require all compiler and sanitizer runs to succeed
         run: test "${{ needs.regression.result }}" = success

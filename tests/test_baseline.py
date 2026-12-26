@@ -31,6 +31,7 @@ class Baseline(unittest.TestCase):
 
         # The ranking repeats some results under different headings.
         ids = []
+        active = []
         totals = [0, 0, 0]
         blocks = results.split("\n\n")
         for block in blocks:
@@ -38,6 +39,8 @@ class Baseline(unittest.TestCase):
                 continue
             worker, hits, misses, healing, score = numbers(block)
             ids.append(worker)
+            if hits or misses or healing:
+                active.append((score, worker))
             self.assertEqual(score, hits - healing)
             for index, count in enumerate((hits, misses, healing)):
                 self.assertGreaterEqual(count, 0)
@@ -46,6 +49,49 @@ class Baseline(unittest.TestCase):
         self.assertCountEqual(ids, range(ships))
         self.assertEqual(tuple(totals), expected)
         self.assertEqual(numbers(blocks[-1]), (*expected, sum(expected)))
+
+        ranking = [block for block in blocks if block.startswith("Nave ")]
+        expected_ids = [worker for _, worker in sorted(active)[:2]]
+        self.assertEqual([numbers(block)[0] for block in ranking], expected_ids)
+        for label, block in zip(("Nave Ganadora", "Nave Subcampeona"), ranking):
+            self.assertTrue(block.startswith(label + ":"))
+        return len(active)
+
+    def test_ties_and_stress(self):
+        # Every active worker has score zero on a stream of misses.
+        participants = [self.check_run(b" " * 512, 1, 8, 512, 0, (0, 512, 0))
+                        for _ in range(5)]
+        self.assertGreater(max(participants), 1)
+        for _ in range(5):
+            self.check_run(b"* b3" * 256, 3, 12, 768, 0, (256, 256, 768))
+
+    def test_failures(self):
+        def reject(*args):
+            run = subprocess.run([self.binary, *args], capture_output=True, timeout=5)
+            self.assertEqual(run.returncode, 1, run.stderr)
+            self.assertTrue(run.stderr)
+            self.assertNotIn(b"Sanitizer", run.stderr)
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input"
+            report = Path(directory) / "report"
+            source.write_bytes(b"* b3")
+            reject()
+            for value in ("", "0", "-1", "3x", "2147483648", "9" * 50):
+                reject(source, report, value, "1")
+                reject(source, report, "1", value)
+            self.assertFalse(report.exists())
+            reject(report, source, "1", "4")
+            reject(source, directory, "1", "4")
+            reject(directory, report, "1", "4")
+            reject(source, "/dev/full", "1", "4")
+            alias = Path(directory) / "alias"
+            os.link(source, alias)
+            link = Path(directory) / "link"
+            link.symlink_to(source)
+            for path in (source, alias, link):
+                reject(source, path, "1", "4")
+                self.assertEqual(source.read_bytes(), b"* b3")
 
     def test_consumption(self):
         # Bytes, buffer capacity, ships, valid and invalid tokens, consumed units

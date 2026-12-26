@@ -1,372 +1,344 @@
-#include <stdio.h>
-#include <stdlib.h>
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <semaphore.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-struct lista{
-    int disparosRecibidos;
-    int disparosFallados;
-    int botiquines;
+struct lista {
+    long long disparosRecibidos, disparosFallados, botiquines;
     int idNave;
-    struct lista* siguiente;
+    struct lista *siguiente;
 };
 
-struct argDisp{
-    char* rutaEntrada;
-    char* rutaSalida;
-    char* buffer;
+struct argDisp {
+    FILE *entrada, *salida;
+    char *buffer;
     int tamanoBuffer;
+    bool processed;
 };
 
 struct argNave {
-    char* buffer;
-    struct lista* lista;
-    int id;
+    char *buffer;
     int tamanoBuffer;
-}; 
-
-struct argJuez {
-    struct lista* lista; 
-    char* rutaSalida; 
-    int numNaves; 
+    struct lista result;
 };
 
+struct argJuez {
+    struct argDisp *producer;
+    int numNaves;
+    bool reported;
+};
 
-sem_t bufferHayEspacio;
-sem_t bufferHayDato;
-sem_t mutexIndiceBuffer; //Solo se usa para las naves.
-int indiceLecturaBuffer;
+static sem_t bufferHayEspacio, bufferHayDato, mutexIndiceBuffer;
+static sem_t disparadorFinaliza, naveFinaliza, mutexLista;
+static int indiceLecturaBuffer;
+static struct lista *datosNaves;
 
-sem_t disparadorFinaliza;
-sem_t naveFinaliza;
-sem_t mutexLista;
-
-
-void *disparador(void * arg){
-    /* Lee el fichero de entrada, coloca los tokens en el buffer y al final escribe estadísticas en el
-       fichero de salida.
-    */
-    struct argDisp* argumentos = (struct argDisp*) arg;
-    
-    FILE* entrada = fopen(argumentos->rutaEntrada, "r");
-    FILE* salida = fopen(argumentos->rutaSalida, "w");
-    char* buffer = argumentos->buffer;
-    int tamanoBuffer = argumentos->tamanoBuffer;
-
-    int token;
-    int tokensValidos = 0;
-    int tokensInvalidos = 0;
-    int indice = 0;
-
-    while ((token = getc(entrada)) != EOF){
-        if (token == 'b'){ //Caso especial: botiquín
-            token = getc(entrada);
-            if (token == '1' || token == '2' || token == '3'){
-                sem_wait(&bufferHayEspacio);
-                buffer[indice] = (char) token;
-                tokensValidos++;
-                sem_post(&bufferHayDato);
-                indice = (indice + 1) % tamanoBuffer; 
-            } else {
-                tokensInvalidos++;
-            }
-        } else if (token == ' ' || token == '*'){
-            sem_wait(&bufferHayEspacio);
-            buffer[indice] = (char) token;
-            tokensValidos++;
-            sem_post(&bufferHayDato);
-            indice = (indice + 1) % tamanoBuffer; 
-        } else {
-            tokensInvalidos++;
+// A broken synchronization primitive makes further coordination unsafe.
+static void wait_for(sem_t *sem) {
+    while (sem_wait(sem) == -1) {
+        if (errno != EINTR) {
+            perror("sem_wait");
+            _Exit(EXIT_FAILURE);
         }
     }
-    sem_wait(&bufferHayEspacio);
-    buffer[indice] = 'f';
-    sem_post(&bufferHayDato);
-    fprintf(salida, "El disparador ha procesado: %d tokens válidos y %d tokens inválidos, total: %d\n", tokensValidos, tokensInvalidos, tokensValidos+tokensInvalidos);
-    fclose(entrada);
-    fclose(salida);
-    sem_post(&disparadorFinaliza);
-    pthread_exit(0);
 }
 
+static void post(sem_t *sem) {
+    if (sem_post(sem) == -1) {
+        perror("sem_post");
+        _Exit(EXIT_FAILURE);
+    }
+}
 
-void *nave(void * arg){
-    /* Lee el buffer y va registrando sus movimientos.
-       Al final debe guardar en una lista enlazada los datos obtenidos
-    */
-    struct argNave* argumentos = (struct argNave*) arg;
-    struct lista* lista = argumentos->lista;
-    char* buffer = argumentos->buffer;
-    int tamanoBuffer = argumentos->tamanoBuffer;
+static void enqueue(struct argDisp *args, int index, char token) {
+    wait_for(&bufferHayEspacio);
+    args->buffer[index] = token;
+    post(&bufferHayDato);
+}
 
-    int disparosFallados = 0;
-    int disparosRecibidos = 0;
-    int botiquines = 0;
-    char token;
+static void *disparador(void *arg) {
+    struct argDisp *args = arg;
+    long long valid = 0, invalid = 0;
+    int index = 0, token;
+    while ((token = getc(args->entrada)) != EOF) {
+        if (token == 'b') {
+            token = getc(args->entrada);
+            if (token < '1' || token > '3') {
+                invalid++;
+                continue;
+            }
+        } else if (token != '*' && token != ' ') {
+            invalid++;
+            continue;
+        }
+        enqueue(args, index, (char)token);
+        index = (index + 1) % args->tamanoBuffer;
+        valid++;
+    }
+    enqueue(args, index, 'f');
+    if (ferror(args->entrada)) {
+        perror("Reading input");
+    } else if (fprintf(args->salida,
+                       "El disparador ha procesado: %lld tokens válidos y %lld tokens inválidos, "
+                       "total: %lld\n",
+                       valid, invalid, valid + invalid) < 0 ||
+               fflush(args->salida) != 0) {
+        perror("Writing header");
+    } else {
+        args->processed = true;
+    }
+    post(&disparadorFinaliza);
+    return NULL;
+}
 
-    while(1){
-        sem_wait(&bufferHayDato);
-        sem_wait(&mutexIndiceBuffer);
-        token = buffer[indiceLecturaBuffer];
-
-        if (token == ' '){
-            //INTENTO FALLIDO
-            disparosFallados++;
-            indiceLecturaBuffer = (indiceLecturaBuffer + 1) % tamanoBuffer;
-            sem_post(&mutexIndiceBuffer);
-            sem_post(&bufferHayEspacio);
-        } else if (token == '*'){
-            //IMPACTO
-            disparosRecibidos++;
-            indiceLecturaBuffer = (indiceLecturaBuffer + 1) % tamanoBuffer;
-            sem_post(&mutexIndiceBuffer);
-            sem_post(&bufferHayEspacio);
-        } else if (token == 'f'){
-            //FINAL
-            sem_post(&mutexIndiceBuffer);
-            sem_post(&bufferHayDato);
+static void *nave(void *arg) {
+    struct argNave *args = arg;
+    struct lista *result = &args->result;
+    for (;;) {
+        wait_for(&bufferHayDato);
+        wait_for(&mutexIndiceBuffer);
+        char token = args->buffer[indiceLecturaBuffer];
+        if (token == 'f') {
+            // Leave the end marker available for every remaining worker.
+            post(&mutexIndiceBuffer);
+            post(&bufferHayDato);
             break;
+        }
+        if (token == '*')
+            result->disparosRecibidos++;
+        else if (token == ' ')
+            result->disparosFallados++;
+        else
+            result->botiquines++;
+
+        if (token == '2' || token == '3') {
+            args->buffer[indiceLecturaBuffer]--;
+            post(&mutexIndiceBuffer);
+            post(&bufferHayDato);
         } else {
-            //BOTIQUIN
-            botiquines++;
-            if (token == '1'){
-                //Borramos
-                indiceLecturaBuffer = (indiceLecturaBuffer + 1) % tamanoBuffer;
-                sem_post(&mutexIndiceBuffer);
-                sem_post(&bufferHayEspacio);
-            } else {
-                //Actualizamos la cantidad de botiquines de ese token
-                buffer[indiceLecturaBuffer] = token - 1;
-                sem_post(&mutexIndiceBuffer);
-                sem_post(&bufferHayDato);
-            }
+            indiceLecturaBuffer = (indiceLecturaBuffer + 1) % args->tamanoBuffer;
+            post(&mutexIndiceBuffer);
+            post(&bufferHayEspacio);
         }
     }
-    //Escribimos
-    sem_wait(&mutexLista);
-    while (lista->siguiente != NULL){
-        lista = lista->siguiente;
-    }
-    lista->botiquines = botiquines;
-    lista->disparosRecibidos = disparosRecibidos;
-    lista->disparosFallados = disparosFallados;
-    lista->idNave = argumentos->id;
-
-    if ((lista->siguiente = (struct lista*)malloc(sizeof(struct lista))) == NULL){
-        fprintf(stderr, "ERROR RESERVANDO MEMORIA.");
-        exit(-1);
-    }
-    lista->siguiente->siguiente = NULL;
-    sem_post(&mutexLista);
-    sem_post(&naveFinaliza);
-    pthread_exit(0);
+    wait_for(&mutexLista);
+    result->siguiente = datosNaves;
+    datosNaves = result;
+    post(&mutexLista);
+    post(&naveFinaliza);
+    return NULL;
 }
 
-
-void *juez(void * arg){
-    /* Recibe los datos de las naves que terminan y los escribe en un fichero.
-       Termina escribiendo los datos de la nave ganadora y (si la hay) subcampeona 
-       y luego estadísticas totales.
-    */
-    //Variables nave ganadora
-    int disparosRecibidosGanadora = 0;
-    int disparosFalladosGanadora = 0;
-    int botiquinesGanadora = 0;
-    int naveGanadora = -1;
-    
-    //Variables nave subcampeona
-    int disparosRecibidosSubcampeona = 0;
-    int disparosFalladosSubcampeona = 0;
-    int botiquinesSubcampeona = 0;
-    int naveSubcampeona = -1;
-
-    //Variables resumen
-    int disparosRecibidosTotales = 0; 
-    int disparosFalladosTotales = 0; 
-    int botiquinesEmitidosTotales = 0; 
-
-    struct argJuez* argumentos = (struct argJuez*) arg;
-    struct lista* datosNaves = argumentos->lista; 
-    int numNavesJuzgadas = 0;
-
-    sem_wait(&disparadorFinaliza);
-    FILE* salida = fopen(argumentos->rutaSalida, "a");
-
-    while(numNavesJuzgadas < argumentos->numNaves){
-        sem_wait(&naveFinaliza);
-        fprintf(salida, "Nave: %d\n", datosNaves->idNave);
-        fprintf(salida, "\tDisparos recibidos: %d\n", datosNaves->disparosRecibidos);
-        disparosRecibidosTotales += datosNaves->disparosRecibidos;  
-        fprintf(salida, "\tDisparos fallados: %d\n", datosNaves->disparosFallados); 
-        disparosFalladosTotales += datosNaves->disparosFallados;
-        fprintf(salida, "\tBotiquines obtenidos: %d\n", datosNaves->botiquines);
-        botiquinesEmitidosTotales += datosNaves->botiquines;
-        
-        int puntuacion =  datosNaves->disparosRecibidos - datosNaves->botiquines; 
-        fprintf(salida, "\tPuntuación: %d\n\n", puntuacion); 
-
-        //Actualizamos el ganador / subcampeon si se ha llegado a hacer algo
-        if (!(datosNaves->disparosRecibidos == 0 && datosNaves->disparosFallados == 0 && datosNaves->botiquines == 0)){
-            if (puntuacion < disparosRecibidosGanadora - botiquinesGanadora || naveGanadora == -1){
-                //Pasamos el ganador al subcampeon
-                disparosRecibidosSubcampeona = disparosRecibidosGanadora;
-                disparosFalladosSubcampeona = disparosFalladosGanadora;
-                botiquinesSubcampeona = botiquinesGanadora;
-                naveSubcampeona = naveGanadora;
-
-                //Nuevo ganador
-                disparosRecibidosGanadora = datosNaves->disparosRecibidos;
-                disparosFalladosGanadora = datosNaves->disparosFallados;
-                botiquinesGanadora = datosNaves->botiquines;
-                naveGanadora = datosNaves->idNave;
-            } else if (puntuacion < disparosRecibidosSubcampeona - botiquinesSubcampeona || naveSubcampeona == -1){
-                //Actualizamos solo la subcampeona
-                disparosRecibidosSubcampeona = datosNaves->disparosRecibidos;
-                disparosFalladosSubcampeona = datosNaves->disparosFallados;
-                botiquinesSubcampeona = datosNaves->botiquines;
-                naveSubcampeona = datosNaves->idNave;
-            }
-        }
-        datosNaves = datosNaves->siguiente;
-        numNavesJuzgadas++;
-    }
-
-    
-    fprintf(salida, "Nave Ganadora: %d\n", naveGanadora); 
-    fprintf(salida, "\tDisparos recibidos: %d\n", disparosRecibidosGanadora); 
-    fprintf(salida, "\tDisparos fallados: %d\n", disparosFalladosGanadora); 
-    fprintf(salida, "\tBotiquines obtenidos: %d\n", botiquinesGanadora); 
-    fprintf(salida, "\tPuntuación: %d\n\n", disparosRecibidosGanadora - botiquinesGanadora); 
-
-    if (naveSubcampeona != -1){ //Solo hay subcampeona si hay 2 que hayan leído tokens
-        fprintf(salida, "Nave Subcampeona: %d\n", naveSubcampeona); 
-        fprintf(salida, "\tDisparos recibidos: %d\n", disparosRecibidosSubcampeona); 
-        fprintf(salida, "\tDisparos fallados: %d\n", disparosFalladosSubcampeona); 
-        fprintf(salida, "\tBotiquines obtenidos: %d\n", botiquinesSubcampeona); 
-        fprintf(salida, "\tPuntuación: %d\n\n", disparosRecibidosSubcampeona - botiquinesSubcampeona); 
-    }
-    
-    fprintf(salida, "================== RESUMEN ==================\n"); 
-    fprintf(salida, "\tDisparos recibidos Totales: %d\n", disparosRecibidosTotales); 
-    fprintf(salida, "\tDisparos fallados Totales: %d\n", disparosFalladosTotales); 
-    fprintf(salida, "\tBotiquines obtenidos Totales: %d\n", botiquinesEmitidosTotales); 
-    fprintf(salida, "\tTotal de tokens emitidos: %d\n", disparosRecibidosTotales + disparosFalladosTotales + botiquinesEmitidosTotales); 
-    fclose(salida);
-    pthread_exit(0); 
+static long long score(const struct lista *ship) {
+    return ship->disparosRecibidos - ship->botiquines;
 }
 
-int main(int argc, char* argv[]){
-    
-    if (argc != 5){
-        fprintf(stderr, "NUMERO DE PARAMETROS INCORRECTO.");
-        exit(-1);
-    }
+static bool better(const struct lista *ship, const struct lista *other) {
+    return !other || score(ship) < score(other) ||
+           (score(ship) == score(other) && ship->idNave < other->idNave);
+}
 
-    //Obtener argumentos
-    char* rutaEntrada = argv[1];
-    char* rutaSalida = argv[2];
-    int tamanoBuffer = atoi(argv[3]);
-    if (tamanoBuffer <= 0){
-        fprintf(stderr, "ERROR TAMAÑO DE BUFFER INVALIDO.");
-        exit(-1);
-    }
-    int numNaves = atoi(argv[4]);
-    if (numNaves <= 0){
-        fprintf(stderr, "ERROR NUMERO DE NAVES INVALIDO.");
-        exit(-1);
-    }
+static bool print_ship(FILE *out, const char *label, const struct lista *ship) {
+    return fprintf(out,
+                   "%s: %d\n\tDisparos recibidos: %lld\n\tDisparos fallados: %lld\n"
+                   "\tBotiquines obtenidos: %lld\n\tPuntuación: %lld\n\n",
+                   label, ship->idNave, ship->disparosRecibidos, ship->disparosFallados,
+                   ship->botiquines, score(ship)) >= 0;
+}
 
-    //Comprobamos el fichero de entrada
-    FILE* fichero;
-    if ((fichero = fopen(rutaEntrada, "r")) == NULL){
-        fprintf(stderr, "ERROR AL ABRIR EL FICHERO DE ENTRADA.");
-        exit(-1);
-    }
-    fclose(fichero);
+static void *juez(void *arg) {
+    struct argJuez *args = arg;
+    wait_for(&disparadorFinaliza);
+    if (!args->producer->processed)
+        return NULL;
 
-    //Comprobamos el fichero de salida
-    if ((fichero = fopen(rutaSalida, "w")) == NULL){
-        fprintf(stderr, "ERROR AL ESCRIBIR EL FICHERO DE SALIDA.");
-        exit(-1);
-    }
-    fclose(fichero);
-    
-    //Preparamos todos los hilos
-    pthread_t* tid = (pthread_t*)malloc((numNaves+2)*sizeof(pthread_t)); //Disparador, juez y naves
-
-    //Creamos el buffer
-    char* buffer;
-    if ((buffer = (char*) malloc(sizeof(char)*tamanoBuffer))==NULL){
-        fprintf(stderr, "ERROR RESERVANDO MEMORIA.");
-        exit(-1);
-    }
-    
-    //Crear el disparador
-    struct argDisp* argumentosDisparador;
-    if ((argumentosDisparador = (struct argDisp*) malloc(sizeof(struct argDisp))) == NULL){
-        fprintf(stderr, "ERROR RESERVANDO MEMORIA.");
-        exit(-1);
-    }
-    argumentosDisparador->buffer = buffer;
-    argumentosDisparador->rutaEntrada = rutaEntrada;
-    argumentosDisparador->rutaSalida = rutaSalida;
-    argumentosDisparador->tamanoBuffer = tamanoBuffer;
-    sem_init(&bufferHayEspacio, 0, tamanoBuffer);
-    sem_init(&bufferHayDato, 0, 0);
-    sem_init(&disparadorFinaliza, 0, 0);
-    pthread_create(&tid[0], NULL, disparador, (void*) argumentosDisparador);
-    
-    //Creación de la lista enlazada
-    struct lista* datosNaves = (struct lista*)malloc(sizeof(struct lista));
-    datosNaves->siguiente = NULL;
-
-    //Crear las naves
-    indiceLecturaBuffer = 0;
-    sem_init(&mutexLista, 0, 1);
-    sem_init(&naveFinaliza, 0, 0);
-    sem_init(&mutexIndiceBuffer,0,1);
-    for(int i = 0; i < numNaves; i++){
-        struct argNave* argumentosNave;
-        if ((argumentosNave = (struct argNave*)malloc(sizeof(struct argNave)))==NULL){
-            fprintf(stderr, "ERROR RESERVANDO MEMORIA.");
-            exit(-1);
+    FILE *out = args->producer->salida;
+    struct lista *first = NULL, *second = NULL;
+    long long hits = 0, misses = 0, healing = 0;
+    for (int i = 0; i < args->numNaves; i++) {
+        wait_for(&naveFinaliza);
+        wait_for(&mutexLista);
+        struct lista *ship = datosNaves;
+        datosNaves = ship->siguiente;
+        post(&mutexLista);
+        if (!print_ship(out, "Nave", ship))
+            goto failed;
+        hits += ship->disparosRecibidos;
+        misses += ship->disparosFallados;
+        healing += ship->botiquines;
+        if (!ship->disparosRecibidos && !ship->disparosFallados && !ship->botiquines)
+            continue;
+        if (better(ship, first)) {
+            second = first;
+            first = ship;
+        } else if (better(ship, second)) {
+            second = ship;
         }
-        argumentosNave->buffer = buffer;
-        argumentosNave->lista = datosNaves;
-        argumentosNave->id = i;
-        argumentosNave->tamanoBuffer = tamanoBuffer;
-        pthread_create(&tid[i+1], NULL, nave, (void*) argumentosNave);
+    }
+    if ((first && !print_ship(out, "Nave Ganadora", first)) ||
+        (second && !print_ship(out, "Nave Subcampeona", second)) ||
+        fprintf(out,
+                "================== RESUMEN ==================\n"
+                "\tDisparos recibidos Totales: %lld\n\tDisparos fallados Totales: %lld\n"
+                "\tBotiquines obtenidos Totales: %lld\n\tTotal de tokens emitidos: %lld\n",
+                hits, misses, healing, hits + misses + healing) < 0)
+        goto failed;
+    args->reported = true;
+    return NULL;
+failed:
+    perror("Writing results");
+    return NULL;
+}
+
+static int parse_size(const char *text) {
+    char *end;
+    errno = 0;
+    long value = strtol(text, &end, 10);
+    if (errno || *end || value <= 0 || value > INT_MAX || value > SEM_VALUE_MAX)
+        return 0;
+    return (int)value;
+}
+
+static FILE *open_output(FILE *input, const char *path) {
+    int fd = open(path, O_WRONLY | O_CREAT, 0666);
+    if (fd < 0) {
+        perror("Opening output");
+        return NULL;
+    }
+    struct stat src, dst;
+    if (fstat(fileno(input), &src) || fstat(fd, &dst)) {
+        perror("Checking files");
+    } else if (src.st_dev == dst.st_dev && src.st_ino == dst.st_ino) {
+        fputs("Input and output must be different files\n", stderr);
+    } else if (S_ISREG(dst.st_mode) && ftruncate(fd, 0)) {
+        perror("Truncating output");
+    } else {
+        FILE *out = fdopen(fd, "w");
+        if (out)
+            return out;
+        perror("Opening output stream");
+    }
+    if (close(fd))
+        perror("Closing output");
+    return NULL;
+}
+
+static bool start(pthread_t *id, void *(*run)(void *), void *arg) {
+    int error = pthread_create(id, NULL, run, arg);
+    if (error)
+        fprintf(stderr, "pthread_create: %s\n", strerror(error));
+    return error == 0;
+}
+
+static bool simulate(struct argDisp *producer, int count) {
+    size_t n = (size_t)count;
+    if (n > SIZE_MAX / sizeof(struct argNave) || n > SIZE_MAX / sizeof(pthread_t) - 2) {
+        fputs("Too many ships\n", stderr);
+        return false;
+    }
+    struct argJuez judge = {producer, count, false};
+    sem_t *sems[] = {&bufferHayEspacio,   &bufferHayDato, &mutexIndiceBuffer,
+                     &disparadorFinaliza, &naveFinaliza,  &mutexLista};
+    unsigned values[] = {(unsigned)producer->tamanoBuffer, 0, 1, 0, 0, 1};
+    size_t initialized = 0, started = 0;
+    pthread_t *ids = calloc(n + 2, sizeof(*ids));
+    struct argNave *ships = calloc(n, sizeof(*ships));
+    producer->buffer = malloc((size_t)producer->tamanoBuffer);
+    if (!ids || !ships || !producer->buffer) {
+        perror("Allocating simulation");
+        goto cleanup;
+    }
+    for (; initialized < sizeof(sems) / sizeof(*sems); initialized++) {
+        if (sem_init(sems[initialized], 0, values[initialized])) {
+            perror("sem_init");
+            goto cleanup;
+        }
     }
 
-    //Crear el juez
-    struct argJuez* argumentosJuez;
-    if ((argumentosJuez = (struct argJuez*)malloc(sizeof(struct argJuez)))==NULL){
-        fprintf(stderr, "ERROR RESERVANDO MEMORIA.");
-        exit(-1);
+    if (!start(&ids[started], juez, &judge))
+        goto cleanup;
+    started++;
+    for (int i = 0; i < count; i++) {
+        ships[i].buffer = producer->buffer;
+        ships[i].tamanoBuffer = producer->tamanoBuffer;
+        ships[i].result.idNave = i;
+        if (!start(&ids[started], nave, &ships[i]))
+            goto startup_failed;
+        started++;
     }
-    argumentosJuez->rutaSalida = rutaSalida; 
-    argumentosJuez->numNaves = numNaves;
-    argumentosJuez->lista = datosNaves;
-    pthread_create( &tid[numNaves+1], NULL, juez, (void*) argumentosJuez);
-   
-    //Esperamos a que terminen
-    for (int i = 0; i < 2+numNaves; i++){
-        pthread_join(tid[i], NULL); 
-    }
+    if (!start(&ids[started], disparador, producer))
+        goto startup_failed;
+    started++;
+    goto join;
 
-    //Recogemos y nos vamos
-    while (!datosNaves){
-        struct lista* siguiente = datosNaves->siguiente;
-        free(datosNaves);
-        datosNaves = siguiente;
+startup_failed:
+    // The producer never ran. Release the workers and skip reporting.
+    enqueue(producer, 0, 'f');
+    post(&disparadorFinaliza);
+join:
+    while (started) {
+        int error = pthread_join(ids[--started], NULL);
+        if (error) {
+            fprintf(stderr, "pthread_join: %s\n", strerror(error));
+            // An unjoined thread may still reference all shared resources.
+            _Exit(EXIT_FAILURE);
+        }
     }
-    free(buffer);
-    sem_destroy(&bufferHayEspacio);
-    sem_destroy(&bufferHayDato);
-    sem_destroy(&mutexIndiceBuffer);
-    sem_destroy(&disparadorFinaliza);
-    sem_destroy(&naveFinaliza);
-    sem_destroy(&mutexLista);
-    return 0;
+cleanup:
+    while (initialized) {
+        if (sem_destroy(sems[--initialized])) {
+            perror("sem_destroy");
+            judge.reported = false;
+        }
+    }
+    free(producer->buffer);
+    free(ships);
+    free(ids);
+    return judge.reported;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 5) {
+        fputs("Usage: battleship INPUT OUTPUT BUFFER_SIZE SHIP_COUNT\n", stderr);
+        return EXIT_FAILURE;
+    }
+    int capacity = parse_size(argv[3]), count = parse_size(argv[4]);
+    if (!capacity || !count) {
+        fputs("Expected positive integer buffer size and ship count in range\n", stderr);
+        return EXIT_FAILURE;
+    }
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) {
+        perror("signal");
+        return EXIT_FAILURE;
+    }
+    FILE *input = fopen(argv[1], "r");
+    if (!input) {
+        perror("Opening input");
+        return EXIT_FAILURE;
+    }
+    FILE *output = open_output(input, argv[2]);
+    bool ok = false;
+    if (output) {
+        struct argDisp producer = {input, output, NULL, capacity, false};
+        ok = simulate(&producer, count);
+        if (fclose(output)) {
+            perror("Closing output");
+            ok = false;
+        }
+    }
+    if (fclose(input)) {
+        perror("Closing input");
+        ok = false;
+    }
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
