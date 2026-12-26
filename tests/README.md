@@ -26,15 +26,15 @@ Observed on Linux at `ad60e61` with 64 buffer slots and three ships:
 The producer counts `b3` once. Workers consume three healing units from it.
 A malformed pair such as `b4` counts as one invalid token, as does a final
 `b`. Scheduling can change the distribution and order of worker results.
-The tests check each worker ID once and compare aggregate counts. They
-leave rankings unspecified because the current program reports winner
-ID -1 when no ship consumes a token.
+The tests check each worker ID once and compare aggregate counts. Only
+active ships qualify. Lower scores rank first, with lower ship IDs breaking
+ties. With no active ships the report goes straight to the summary. With
+one active ship only the winner appears.
 
 ## Linux sanitizer checks
 
 Run each configuration in its own build directory from the repository root.
-The current simulation leaks memory, so the first CTest command is expected
-to report leaks. Run the thread check separately even if the leak check fails.
+Run the thread check separately even if the leak check fails.
 
 ```sh
 CC=gcc cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug \
