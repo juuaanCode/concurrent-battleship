@@ -1,0 +1,36 @@
+name: Linux CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+        env:
+          CC: ${{ matrix.compiler }}
+      - run: cmake --build build --parallel
+      - run: ctest --test-dir build --output-on-failure --timeout 30 --no-tests=error
+
+  ci-gate:
+    if: always()
+    needs: regression
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require both compiler runs to succeed
+        run: test "${{ needs.regression.result }}" = success

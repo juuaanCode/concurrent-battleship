@@ -29,3 +29,23 @@ A malformed pair such as `b4` counts as one invalid token, as does a final
 The tests check each worker ID once and compare aggregate counts. They
 leave rankings unspecified because the current program reports winner
 ID -1 when no ship consumes a token.
+
+## Linux sanitizer checks
+
+Run each configuration in its own build directory from the repository root.
+The current simulation leaks memory, so the first CTest command is expected
+to report leaks. Run the thread check separately even if the leak check fails.
+
+```sh
+CC=gcc cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all"
+cmake --build build-asan --parallel
+ASAN_OPTIONS=detect_leaks=1 ctest --test-dir build-asan --output-on-failure --timeout 30
+```
+
+```sh
+CC=gcc cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -fno-sanitize-recover=all"
+cmake --build build-tsan --parallel
+ctest --test-dir build-tsan --output-on-failure --timeout 30
+```
