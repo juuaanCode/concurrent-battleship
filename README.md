@@ -22,35 +22,24 @@ ctest --test-dir build --output-on-failure --timeout 30
 The executable is `build/battleship`. See [the regression notes](tests/README.md)
 for sample inputs and sanitizer checks.
 
-## Main Summary
+## Simulation threads
 
-The program creates several ships that react to an input file (some examples are provided on the [inputfiles folder](/inputfiles/)). Each character corresponds to a token which can only be read once and only by one ship.
+Run `battleship INPUT OUTPUT BUFFER_SIZE SHIP_COUNT` with a file from
+[inputfiles](inputfiles/). The CLI keeps both streams open until all threads
+have joined. Each simulation owns its circular buffer and worker results.
 
-| Token | Meaning |
-|-------|---------|
-| *     | The ship has been hit by a shot. |
-| _blank space_ | The ship has missed a shot. |
-| b* | The ship has received a _cure_. The * can be any number between 1 and 3, indicating the number of cures.|
+The producer waits for space before writing each hit (`*`), miss (a literal
+space), or healing token (`b1`, `b2`, `b3`). It skips invalid tokens and
+writes the input counts before signaling the results collector.
 
-The syntax when running the program must be as follows:
+Ship workers wait for available data and lock the read index to consume
+one unit at a time. They return a slot to the producer once it is empty.
+If healing units remain, they signal that the same slot is available again.
+At end of input the producer queues a marker. Each worker leaves it in
+place, wakes the next reader and publishes its result under the list lock.
 
-`./<program> <inputFile> <outputFile> <tamBuffer> <numNaves>`
-
-## _Disparador_ Thread
-
-This thread is in charge of reading the input file, parse each character into a valid token (and discard invalid ones) and place them into a circular buffer of the specified size (`tambuffer` argument).
-
-If the buffer is full it must wait for the ships (naves) to read it before writing new tokens.
-Once it has finished reading the input file, it must print on the specified output the number of valid and invalid tokens, and the total number of them.
-
-## _Naves_ Threads
-
-As many of this threads are created as the argument `numNaves` specifies (the number of ships). This threads read the circular buffer and register each token, consuming it from the buffer. The only exception is with the cures: if there is a number greater than 1, then it must be reduced by one unit but the token must not be consumed. This way, if there are 3 cures (`b3`) then each one can end up being registered by 3 different ships.
-
-Once the buffer is completely read and the _Disparador_ has reached the end of the file, each ship must save their results on a linked list. This final result are the number of shots received, the number of missed shots, number of cures used, and the final score: the number of shots received minus the cures used.
-
-## _Juez_ Thread
-
-This thread (the judge) will read the linked list as the ships finish reading the buffer and will print their results. Once every ship has ended the game, it must print once again the results of the winner and the second ship. A ship can only be winner or second if it has registered at least one token. The lower the score, the better.
-
-At the end of the file a summary of the game will be printed, displaying the total number of each type of token. A sample output is [output.txt](/output.txt).
+The collector waits for the producer and one result signal per ship.
+Thread scheduling affects who consumes each unit and the order in which
+the collector removes results from the list. The [sample report](output.txt)
+shows one possible run. Only active ships qualify for the top two places.
+Lower scores (hits minus healing units) win, with lower ship IDs breaking ties.

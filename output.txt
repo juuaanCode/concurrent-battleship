@@ -1,48 +1,36 @@
-El disparador ha procesado: 85 tokens válidos y 15 tokens inválidos, total: 100
-Nave: 2
-	Disparos recibidos: 13
-	Disparos fallados: 1
-	Botiquines obtenidos: 4
-	Puntuación: 9
+Producer: 85 valid tokens, 15 invalid tokens, total: 100
+Ship: 2
+	Hits: 21
+	Misses: 1
+	Healing units: 3
+	Score: 18
 
-Nave: 3
-	Disparos recibidos: 13
-	Disparos fallados: 0
-	Botiquines obtenidos: 4
-	Puntuación: 9
+Ship: 1
+	Hits: 27
+	Misses: 3
+	Healing units: 9
+	Score: 18
 
-Nave: 0
-	Disparos recibidos: 16
-	Disparos fallados: 2
-	Botiquines obtenidos: 4
-	Puntuación: 12
+Ship: 0
+	Hits: 20
+	Misses: 2
+	Healing units: 7
+	Score: 13
 
-Nave: 1
-	Disparos recibidos: 13
-	Disparos fallados: 1
-	Botiquines obtenidos: 3
-	Puntuación: 10
+Winner: 0
+	Hits: 20
+	Misses: 2
+	Healing units: 7
+	Score: 13
 
-Nave: 4
-	Disparos recibidos: 13
-	Disparos fallados: 2
-	Botiquines obtenidos: 4
-	Puntuación: 9
+Runner-up: 1
+	Hits: 27
+	Misses: 3
+	Healing units: 9
+	Score: 18
 
-Nave Ganadora: 2
-	Disparos recibidos: 13
-	Disparos fallados: 1
-	Botiquines obtenidos: 4
-	Puntuación: 9
-
-Nave Subcampeona: 3
-	Disparos recibidos: 13
-	Disparos fallados: 0
-	Botiquines obtenidos: 4
-	Puntuación: 9
-
-================== RESUMEN ==================
-	Disparos recibidos Totales: 68
-	Disparos fallados Totales: 6
-	Botiquines obtenidos Totales: 19
-	Total de tokens emitidos: 93
+================== SUMMARY ==================
+	Total hits: 68
+	Total misses: 6
+	Total healing units: 19
+	Total units consumed: 93
