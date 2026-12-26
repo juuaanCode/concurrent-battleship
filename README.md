@@ -85,14 +85,18 @@ collector skips both places.
 
 ## Synchronization
 
+Solid arrows show data flow. Dotted arrows show semaphore signals.
+
 ```mermaid
-flowchart LR
+flowchart TD
     I[Input file] --> P[Producer]
     P -->|Tokens and end marker| B[Circular buffer]
-    B -->|One unit per read| S[Ship threads]
+    B -->|Unit or end marker| S[Ship threads]
+    S -.->|space| P
     S -->|One result per ship| C[Results collector]
-    P -->|Counts written| C
-    C --> O[Report]
+    P -.->|producer_done| C
+    P -->|Token counts| O[Report]
+    C -->|Ship results and summary| O
 ```
 
 The producer waits for a free slot before writing. A semaphore counts
